@@ -1,0 +1,52 @@
+name: publish
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly rebuild so the rolling :0.34 tag follows the newest Letta Code 0.34.z release.
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve the newest Letta Code 0.34.z image
+        id: letta
+        run: |
+          set -eu
+          # ghcr.io/letta-ai/letta-code has exact 0.x.y tags and latest, no rolling tag.
+          # Take the newest 0.34.z release tag whose image is already pushed.
+          candidates=$(git ls-remote --tags --refs https://github.com/letta-ai/letta-code 'v0.34.*' \
+            | sed 's|.*refs/tags/v||' | grep -E '^0\.34\.[0-9]+$' | sort -V | tail -5 | sort -rV)
+          [ -n "$candidates" ] || { echo "no v0.34.z tag found" >&2; exit 1; }
+          for v in $candidates; do
+            if docker manifest inspect "ghcr.io/letta-ai/letta-code:$v" >/dev/null 2>&1; then
+              echo "Newest Letta Code 0.34 image: $v"
+              echo "version=$v" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "none of the newest 0.34.z tags has an image on ghcr.io" >&2
+          exit 1
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          pull: true
+          build-args: |
+            LETTA_VERSION=${{ steps.letta.outputs.version }}
+          tags: |
+            ghcr.io/bon5co/letta-railway:0.34
+            ghcr.io/bon5co/letta-railway:latest
